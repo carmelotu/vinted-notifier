@@ -50,11 +50,13 @@
     },
     {
       "name": "Medea",
-      "url": "https://www.vinted.it/catalog?search_text=borsa%20medea&brand_ids[]=466021&price_to=100&currency=EUR"
+      "url": "https://www.vinted.it/catalog?search_text=borsa%20medea&brand_ids[]=466021&price_to=100&currency=EUR",
+      "paused": true
     },
     {
       "name": "Margiela",
-      "url": "https://www.vinted.it/catalog?search_text=borsa&brand_ids[]=450765&brand_ids[]=639289&price_to=100&currency=EUR"
+      "url": "https://www.vinted.it/catalog?search_text=borsa&brand_ids[]=450765&brand_ids[]=639289&price_to=100&currency=EUR",
+      "paused": true
     }
   ]
 }
