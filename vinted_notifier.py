@@ -45,7 +45,8 @@ MARKET_MIN_SAMPLES = 5
 # Parole che fanno scartare l'annuncio se compaiono nel titolo
 FAKE_WORDS = ["replica", "fake", "falso", "falsa", "falsi", "false", "imitazione", "non originale",
               "non originali", "inspired", "ispirata", "ispirato", "ispirate", "ispirati", "1:1",
-              "aaa", "lookalike", "copia"]
+              "aaa", "lookalike", "copia", "faux", "réplique", "replique", "replik", "fälschung",
+              "imitación", "falsificación", "not original", "unoriginal"]
 # Altre parole sospette nel titolo ("tipo Jordan", "stile Nike")
 FAKE_TITLE_WORDS = ["tipo", "stile", "simil", "similar"]
 
@@ -107,13 +108,15 @@ def strip_price_filters(url):
 
 # ---------------------------------------------------------------- Vinted
 
-def normalize_vinted_url(search_url):
+def normalize_vinted_url(search_url, page=1):
     """Controlla l'URL della ricerca e forza l'ordinamento per data (più recenti prima)."""
     u = urlparse(search_url.strip())
     if not u.netloc or "vinted" not in u.netloc:
         raise ValueError(f"Non sembra un URL di Vinted: {search_url}")
     query = [(k, v) for k, v in parse_qsl(u.query) if k not in ("order", "page", "time", "search_id")]
     query.append(("order", "newest_first"))
+    if page > 1:
+        query.append(("page", str(page)))
     domain = f"{u.scheme or 'https'}://{u.netloc}"
     return domain, f"{domain}{u.path or '/catalog'}?{urlencode(query, safe='[]')}"
 
@@ -141,8 +144,8 @@ class VintedClient:
             self.sessions[domain] = s
         return self.sessions[domain]
 
-    def search(self, search_url):
-        domain, url = normalize_vinted_url(search_url)
+    def search(self, search_url, page=1):
+        domain, url = normalize_vinted_url(search_url, page)
         for attempt in range(2):
             r = self._session(domain, refresh=attempt > 0).get(url, timeout=30)
             if r.status_code in (401, 403) and attempt == 0:
@@ -234,8 +237,10 @@ def fake_reason(item, extra_words=()):
 
 
 def size_ok(item, sizes):
-    if not sizes or not item["size"]:
-        return True  # nessun filtro, o taglia non indicata nell'annuncio
+    if not sizes:
+        return True
+    if not item["size"]:
+        return False  # niente taglia: di solito accessori, scatole, borse
     size = item["size"].lower().strip()
     tokens = set(re.split(r"[\s/|]+", size)) | {size}
     return any(str(s).lower().strip() in tokens for s in sizes)
@@ -245,28 +250,87 @@ def cost_of(item):
     return item["total"] or item["price"]
 
 
-def market_value(market, search, seen, now=None):
-    """Prezzo mediano degli annunci simili (stessa ricerca senza limite di prezzo).
+# Tipi di articolo: ogni annuncio si confronta solo con annunci dello stesso tipo.
+# Ordine importante: i più specifici prima. Titoli in italiano, francese, tedesco, spagnolo, inglese.
+TYPE_RULES = [
+    ("piumino", r"piumin|doudoune|daunen|down jacket|puffer|plumas|nuptse"),
+    ("gilet", r"gilet|smanicat|vest\b|weste|chaleco|bodywarmer"),
+    ("pile", r"\bpile\b|fleece|polaire|forro polar"),
+    ("felpa", r"felpa\b|felpe\b|hoodie|sweat|pullover con cappuccio|sudadera|kapuzen|crewneck"),
+    ("maglione", r"maglion|maglia di lana|cardigan|pull\b|knit|strick|jersey de punto|jumper|sweater"),
+    ("polo", r"\bpolo\b"),
+    ("t-shirt", r"t-?shirt|tee\b|maglietta|camiseta|tshirt"),
+    ("camicia", r"camici|chemise|hemd|camisa|shirt\b|overshirt"),
+    ("giacca", r"giacc|giubb|jacket|jacke|veste|chaqueta|parka|cappott|manteau|coat|blouson|bomber|anorak|windbreaker|softshell|gore-?tex|beta|atom"),
+    ("jeans", r"jeans|denim"),
+    ("pantaloni", r"pantal|trouser|pants|hose|cargo|chino|jogger"),
+    ("shorts", r"short|bermuda"),
+    ("jordan 1", r"jordan\s*1\b|aj1\b"),
+    ("jordan 3", r"jordan\s*3\b"),
+    ("jordan 4", r"jordan\s*4\b|aj4\b"),
+    ("jordan 11", r"jordan\s*11\b"),
+    ("jordan altre", r"jordan"),
+    ("dunk", r"dunk"),
+    ("nb 550", r"\b550\b"),
+    ("nb 2002r", r"2002\s*r"),
+    ("nb 9060", r"9060"),
+    ("nb 990", r"\b99[0-3]"),
+    ("nb 530", r"\b530\b"),
+]
+TYPE_RULES = [(k, re.compile(r, re.I)) for k, r in TYPE_RULES]
 
-    Restituisce (valore, numero di annunci) oppure (None, n) se gli annunci sono troppo pochi.
-    Il risultato resta in memoria per qualche ora per non fare troppe richieste.
+
+def type_of(item):
+    for key, rx in TYPE_RULES:
+        if rx.search(item["title"]):
+            return key
+    return None
+
+
+def norm(text):
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def brand_ok(item, brands):
+    """L'annuncio è davvero del brand cercato? (Vinted mostra anche altri brand)"""
+    if not brands:
+        return True
+    hay = norm(item["brand"]) + "|" + norm(item["title"])
+    return any(norm(b) in hay for b in brands)
+
+
+MARKET_PAGES = 3
+
+
+def market_pool(market, search, seen, now=None):
+    """Prezzi degli annunci simili (stessa ricerca senza limite di prezzo), divisi per tipo.
+
+    Si leggono le prime pagine dei risultati; il risultato resta in memoria qualche ora.
     """
     now = now or time.time()
     cache = seen.setdefault("_valori", {})
     key = search["url"]
     c = cache.get(key)
-    if c and now - c["t"] < MARKET_CACHE_SECONDS:
-        return c["v"], c["n"]
-    items = market.search(strip_price_filters(search["url"]))
-    prices = [i["price"] for i in items
-              if i["price"] and not fake_reason(i, search.get("escludi", ()))
-              and size_ok(i, search.get("taglie"))]
-    value = statistics.median(prices) if len(prices) >= MARKET_MIN_SAMPLES else None
-    cache[key] = {"v": value, "n": len(prices), "t": now}
-    return value, len(prices)
+    if c and "pool" in c and now - c["t"] < MARKET_CACHE_SECONDS:
+        return c["pool"]
+    pool = {}
+    url = strip_price_filters(search["url"])
+    for page in range(1, MARKET_PAGES + 1):
+        items = market.search(url, page)
+        for i in items:
+            if (i["price"] and not fake_reason(i, search.get("escludi", ()))
+                    and size_ok(i, search.get("taglie")) and brand_ok(i, search.get("brand"))):
+                t = type_of(i)
+                if t:
+                    pool.setdefault(t, []).append(i["price"])
+        if len(items) < 90:
+            break
+        time.sleep(random.uniform(1, 3))
+    cache[key] = {"pool": pool, "t": now}
+    return pool
 
 
-def evaluate(item, search, value, samples):
+def evaluate(item, search, pool=None, manual_value=None):
     """Decide se un articolo di una ricerca "affari" va notificato.
 
     Restituisce (notifica?, motivo, info per il messaggio).
@@ -275,19 +339,29 @@ def evaluate(item, search, value, samples):
     if reason:
         return False, f"scartato: contiene '{reason}'", None
     if not size_ok(item, search.get("taglie")):
-        return False, f"scartato: taglia {item['size']}", None
+        return False, f"scartato: taglia '{item['size']}'", None
+    if not brand_ok(item, search.get("brand")):
+        return False, f"scartato: brand '{item['brand']}'", None
     cost = cost_of(item)
     if cost is None:
         return False, "scartato: prezzo non leggibile", None
-    if value is None:
-        # Senza stima non possiamo calcolare il margine: avvisa comunque, così non perdi niente
-        return True, "valore non stimabile", {"value": None, "samples": samples}
+    kind = type_of(item)
+    if manual_value:
+        value, samples = float(manual_value), 0
+    else:
+        if not kind:
+            return False, "scartato: tipo di articolo non riconosciuto", None
+        prices = (pool or {}).get(kind, [])
+        samples = len(prices)
+        if samples < MARKET_MIN_SAMPLES:
+            return False, f"valore non stimabile ({samples} '{kind}' simili)", None
+        value = statistics.median(prices)
     margin = value - cost
     min_margin = float(search.get("margine_min", 0))
     if margin < min_margin:
         return False, f"margine {fmt_eur(margin)} sotto il minimo {fmt_eur(min_margin)}", None
     return True, f"margine {fmt_eur(margin)}", {
-        "value": value, "samples": samples, "margin": margin,
+        "value": value, "samples": samples, "margin": margin, "kind": kind,
         "pct": margin / cost * 100 if cost else None,
         "suspicious": item["price"] is not None and item["price"] < value * 0.2,
     }
@@ -325,7 +399,7 @@ def build_caption(search_name, f, deal=None, manual_value=False):
             lines.append(f"📈 Valore non stimabile (solo {deal['samples']} annunci simili)")
         else:
             origin = "indicato da te" if manual_value else \
-                f"prezzo mediano di {deal['samples']} annunci simili"
+                f"prezzo mediano di {deal['samples']} {deal.get('kind') or 'articoli'} dello stesso brand"
             lines.append(f"📈 Vale circa {fmt_eur(deal['value'])} ({origin})")
             pct = f" (+{deal['pct']:.0f}%)" if deal.get("pct") is not None else ""
             lines.append(f"💰 Margine: <b>+{fmt_eur(deal['margin'])}</b>{pct}")
@@ -398,21 +472,19 @@ def check_search(search, market, telegram, seen):
         except requests.RequestException as e:
             log(f"Errore Telegram: {e}")
     elif new_items:
-        value, samples, manual = None, 0, False
-        if deal_mode:
-            if search.get("valore"):
-                value, samples, manual = float(search["valore"]), 0, True
-            else:
-                try:
-                    value, samples = market_value(market, search, seen)
-                    log(f"'{name}': valore di mercato {fmt_eur(value)} su {samples} annunci")
-                except Exception as e:
-                    log(f"'{name}': valore di mercato non calcolato ({e})")
+        pool, manual = None, search.get("valore")
+        if deal_mode and not manual:
+            try:
+                pool = market_pool(market, search, seen)
+                log(f"'{name}': prezzi di mercato per tipo: " +
+                    ", ".join(f"{k} {len(v)}" for k, v in pool.items()))
+            except Exception as e:
+                log(f"'{name}': valore di mercato non calcolato ({e})")
         # Dal più vecchio al più recente, così su Telegram restano in ordine
         for item in reversed(new_items):
             deal = None
             if deal_mode:
-                ok, why, deal = evaluate(item, search, value, samples)
+                ok, why, deal = evaluate(item, search, pool, manual)
                 if not ok:
                     log(f"'{name}': {item['title']} ({fmt_eur(cost_of(item))}) {why}")
                     continue
