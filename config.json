@@ -231,6 +231,50 @@
         "jordan",
         "dunk"
       ]
+    },
+    {
+      "name": "Affari Margiela",
+      "url": "https://www.vinted.it/catalog?brand_ids[]=450765&brand_ids[]=639289&price_to=50&currency=EUR",
+      "margine_min": 50,
+      "taglie": [
+        "M",
+        "L",
+        "XL",
+        "42",
+        "43",
+        "senza taglia"
+      ],
+      "brand": [
+        "margiela",
+        "mm6"
+      ],
+      "consenti": [
+        "replica"
+      ]
+    },
+    {
+      "name": "Affari Gucci",
+      "url": "https://www.vinted.it/catalog?search_text=gucci&price_to=50&currency=EUR",
+      "margine_min": 50,
+      "taglie": [
+        "M",
+        "L",
+        "XL",
+        "42",
+        "43",
+        "senza taglia"
+      ],
+      "brand": [
+        "gucci"
+      ]
+    },
+    {
+      "name": "Affari Medea",
+      "url": "https://www.vinted.it/catalog?search_text=borsa%20medea&brand_ids[]=466021&price_to=50&currency=EUR",
+      "margine_min": 50,
+      "brand": [
+        "medea"
+      ]
     }
   ],
   "interval_seconds": 1200
