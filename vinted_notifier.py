@@ -51,6 +51,10 @@ FAKE_WORDS = ["replica", "fake", "falso", "falsa", "falsi", "false", "imitazione
               "imitación", "falsificación", "not original", "unoriginal"]
 # Altre parole sospette nel titolo ("tipo Jordan", "stile Nike")
 FAKE_TITLE_WORDS = ["tipo", "stile", "simil", "similar", "estilo", "style", "type", "façon", "look"]
+# Non sono articoli ma confezioni e accessori del brand: sempre scartati
+JUNK_WORDS = ["dust bag", "dustbag", "sacchetto", "busta", "paper bag", "sac en papier", "packaging",
+              "scatola vuota", "solo scatola", "only box", "empty box", "boîte vide", "custodia", "etui",
+              "étui", "nastro", "ribbon", "cartellino", "gift box", "scatola regalo"]
 
 
 def log(msg):
@@ -229,7 +233,7 @@ def has_word(text, word):
 def fake_reason(item, extra_words=(), brands=None, allowed=()):
     title = item["title"].lower()
     allowed = {w.lower() for w in allowed}
-    for w in list(FAKE_WORDS) + [w.lower() for w in extra_words]:
+    for w in list(FAKE_WORDS) + JUNK_WORDS + [w.lower() for w in extra_words]:
         if w not in allowed and has_word(title, w):
             return w
     for w in FAKE_TITLE_WORDS:

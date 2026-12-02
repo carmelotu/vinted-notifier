@@ -270,12 +270,11 @@
     },
     {
       "name": "Affari Medea",
-      "url": "https://www.vinted.it/catalog?brand_ids[]=466021&price_to=50&currency=EUR",
+      "url": "https://www.vinted.it/catalog?search_text=borsa%20medea&brand_ids[]=466021&price_to=50&currency=EUR",
       "margine_min": 50,
       "brand": [
         "medea"
-      ],
-      "tipo_default": "borsa"
+      ]
     }
   ],
   "interval_seconds": 1200

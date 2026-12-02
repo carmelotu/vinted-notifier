@@ -82,7 +82,10 @@ def free_risk(item, desc, photos, page, value=None, allowed=()):
     price = item.get("price")
     if value and price:
         ratio = price / value
-        if ratio < 0.2:
+        if ratio < 0.1:
+            score += 3
+            reasons.append(f"prezzo troppo basso per essere vero ({ratio:.0%} del valore)")
+        elif ratio < 0.2:
             score += 2
             reasons.append(f"prezzo molto basso ({ratio:.0%} del valore)")
         elif ratio < 0.3:
