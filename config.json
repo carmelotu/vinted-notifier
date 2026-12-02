@@ -66,6 +66,9 @@
         "M",
         "L",
         "XL"
+      ],
+      "brand": [
+        "stone island"
       ]
     },
     {
@@ -76,6 +79,10 @@
         "M",
         "L",
         "XL"
+      ],
+      "brand": [
+        "cp company",
+        "c.p. company"
       ]
     },
     {
@@ -86,6 +93,9 @@
         "M",
         "L",
         "XL"
+      ],
+      "brand": [
+        "moncler"
       ]
     },
     {
@@ -96,6 +106,10 @@
         "M",
         "L",
         "XL"
+      ],
+      "brand": [
+        "the north face",
+        "north face"
       ]
     },
     {
@@ -106,6 +120,9 @@
         "M",
         "L",
         "XL"
+      ],
+      "brand": [
+        "arcteryx"
       ]
     },
     {
@@ -116,6 +133,9 @@
         "M",
         "L",
         "XL"
+      ],
+      "brand": [
+        "patagonia"
       ]
     },
     {
@@ -126,6 +146,9 @@
         "M",
         "L",
         "XL"
+      ],
+      "brand": [
+        "barbour"
       ]
     },
     {
@@ -136,6 +159,9 @@
         "M",
         "L",
         "XL"
+      ],
+      "brand": [
+        "carhartt"
       ]
     },
     {
@@ -146,6 +172,9 @@
         "M",
         "L",
         "XL"
+      ],
+      "brand": [
+        "ralph lauren"
       ]
     },
     {
@@ -155,6 +184,9 @@
       "taglie": [
         "42",
         "43"
+      ],
+      "brand": [
+        "jordan"
       ]
     },
     {
@@ -164,6 +196,9 @@
       "taglie": [
         "42",
         "43"
+      ],
+      "brand": [
+        "nike"
       ]
     },
     {
@@ -173,6 +208,9 @@
       "taglie": [
         "42",
         "43"
+      ],
+      "brand": [
+        "new balance"
       ]
     }
   ]

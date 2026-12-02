@@ -17,13 +17,14 @@ jobs:
           for s in json.load(open("config.json"))["searches"]:
               if s.get("paused"): continue
               try:
-                  value, n = v.market_value(c, s, seen)
+                  pool = v.market_pool(c, s, seen)
                   items = c.search(s["url"])
               except Exception as e:
                   print(s["name"], "ERRORE", e); continue
-              res = [v.evaluate(i, s, value, n) + (i,) for i in items]
+              res = [v.evaluate(i, s, pool) + (i,) for i in items]
               ok = [r for r in res if r[0]]
-              print(f"== {s['name']}: valore {value} su {n}; annunci {len(items)}; affari ora {len(ok)}")
-              for r in ok[:3]: print("   ", r[3]["title"][:50], r[3]["price"], r[3]["size"], r[1])
+              med = {k: (len(p), v.statistics.median(p)) for k, p in pool.items() if len(p) >= 5}
+              print(f"== {s['name']}: mediane {med}; annunci {len(items)}; affari ora {len(ok)}")
+              for r in ok[:5]: print("   ", r[3]["title"][:50], r[3]["price"], r[3]["size"], v.type_of(r[3]), r[1])
               time.sleep(2)
           PY
