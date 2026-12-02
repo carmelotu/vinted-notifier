@@ -57,6 +57,16 @@
       "name": "Margiela",
       "url": "https://www.vinted.it/catalog?search_text=borsa&brand_ids[]=450765&brand_ids[]=639289&price_to=100&currency=EUR",
       "paused": true
+    },
+    {
+      "name": "Jordan 1 affari",
+      "url": "https://www.vinted.it/catalog?search_text=jordan%201%20mid&price_to=80&currency=EUR",
+      "margine_min": 40,
+      "taglie": [
+        "42",
+        "43"
+      ],
+      "paused": true
     }
   ]
 }

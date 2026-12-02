@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """
-Vinted Notifier: controlla una o più ricerche Vinted e invia una notifica
-Telegram per ogni nuovo articolo pubblicato.
+Vinted Notifier / Cacciatore di affari: controlla ricerche su Vinted e invia
+una notifica Telegram per ogni nuovo articolo.
+
+Se una ricerca ha "margine_min" (o "valore"), diventa una ricerca "affari":
+lo script stima quanto vale l'articolo (prezzo mediano degli annunci simili su Vinted, o il
+valore che scrivi tu), calcola il margine e ti avvisa solo se conviene, scartando
+falsi dichiarati e taglie che non ti interessano.
 
 Uso:
     python vinted_notifier.py            # gira in continuo
-    python vinted_notifier.py --once     # un solo controllo (per cron / Task Scheduler)
+    python vinted_notifier.py --once     # un solo controllo (per cron / GitHub Actions)
     python vinted_notifier.py --test     # invia un messaggio di prova su Telegram
+    python vinted_notifier.py --once --dry-run   # stampa le notifiche invece di mandarle
 """
 import argparse
 import html
@@ -14,6 +20,7 @@ import json
 import os
 import re
 import random
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -29,6 +36,19 @@ USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
 )
+
+# Ogni quanto ricalcolare il valore di mercato di una ricerca
+MARKET_CACHE_SECONDS = 6 * 3600
+# Servono almeno questi annunci per fidarsi della stima
+MARKET_MIN_SAMPLES = 5
+
+# Parole che fanno scartare l'annuncio se compaiono nel titolo
+FAKE_WORDS = ["replica", "fake", "falso", "falsa", "falsi", "false", "imitazione", "non originale",
+              "non originali", "inspired", "ispirata", "ispirato", "ispirate", "ispirati", "1:1",
+              "aaa", "lookalike", "copia"]
+# Altre parole sospette nel titolo ("tipo Jordan", "stile Nike")
+FAKE_TITLE_WORDS = ["tipo", "stile", "simil", "similar"]
+
 
 def log(msg):
     print(time.strftime("[%Y-%m-%d %H:%M:%S] ") + msg, flush=True)
@@ -47,7 +67,47 @@ def save_json(path, data):
     tmp.replace(path)
 
 
-def normalize_search_url(search_url):
+def parse_eur(text):
+    """'1.234,50 €' / '15.00 €' / '240' -> float (None se non è un prezzo)."""
+    if text is None:
+        return None
+    s = re.sub(r"[^\d.,]", "", str(text))
+    if not s:
+        return None
+    if "," in s and "." in s:
+        # il separatore che compare per ultimo è quello dei decimali
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif "," in s:
+        s = s.replace(",", ".")
+    elif s.count(".") > 1 or re.fullmatch(r"\d{1,3}\.\d{3}", s):
+        s = s.replace(".", "")  # punto delle migliaia: 2.000 €
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def fmt_eur(value):
+    if value is None:
+        return "?"
+    if abs(value - round(value)) < 0.005:
+        return f"{int(round(value))} €"
+    return f"{value:.2f} €".replace(".", ",")
+
+
+def strip_price_filters(url):
+    """Toglie i filtri di prezzo da un URL di ricerca (serve per stimare il valore di mercato)."""
+    u = urlparse(url.strip())
+    query = [(k, v) for k, v in parse_qsl(u.query) if k not in ("price_to", "price_from")]
+    return u._replace(query=urlencode(query, safe="[]")).geturl()
+
+
+# ---------------------------------------------------------------- Vinted
+
+def normalize_vinted_url(search_url):
     """Controlla l'URL della ricerca e forza l'ordinamento per data (più recenti prima)."""
     u = urlparse(search_url.strip())
     if not u.netloc or "vinted" not in u.netloc:
@@ -82,7 +142,7 @@ class VintedClient:
         return self.sessions[domain]
 
     def search(self, search_url):
-        domain, url = normalize_search_url(search_url)
+        domain, url = normalize_vinted_url(search_url)
         for attempt in range(2):
             r = self._session(domain, refresh=attempt > 0).get(url, timeout=30)
             if r.status_code in (401, 403) and attempt == 0:
@@ -90,21 +150,25 @@ class VintedClient:
             if r.status_code == 429:
                 raise RuntimeError("Vinted sta limitando le richieste (429): aumenta l'intervallo")
             r.raise_for_status()
-            items = parse_catalog_html(r.text, domain)
+            items = parse_vinted_html(r.text, domain)
             if not items and "feed-grid" not in r.text:
                 raise RuntimeError("Pagina di Vinted senza articoli leggibili: forse è cambiato il sito")
-            return domain, items
+            return items
         raise RuntimeError(f"Accesso negato da Vinted (HTTP {r.status_code})")
 
 
+# Da fine 2026 il titolo non è più un attributo del link: si legge dall'"alt" della foto
 ITEM_LINK_RE = re.compile(
-    r'<a href="(/items/(\d+)[^"?]*)[^"]*"[^>]*data-testid="product-item-id-\d+--overlay-link"[^>]*title="([^"]*)"')
-ITEM_IMG_RE = re.compile(r'<img src="([^"]+)"[^>]*data-testid="product-item-id-(\d+)--image--img"')
+    r'<a href="(/items/(\d+)[^"?]*)[^"]*"[^>]*data-testid="product-item-id-\d+--overlay-link"[^>]*>')
+ITEM_TITLE_ATTR_RE = re.compile(r'title="([^"]*)"')
+ITEM_IMG_RE = re.compile(r'<img [^>]*data-testid="product-item-id-(\d+)--image--img"[^>]*>')
+SRC_RE = re.compile(r'src="([^"]+)"')
+ALT_RE = re.compile(r'alt="([^"]*)"')
 PRICE_RE = re.compile(r"^\d[\d.,]*\s?€$")
-FIELD_KEYS = ("Brand", "Marca", "Condizioni", "Taglia")
+FIELD_KEYS = {"brand": "brand", "marca": "brand", "condizioni": "status", "taglia": "size"}
 
 
-def parse_item_title(text):
+def parse_vinted_title(text):
     """'Titolo, Brand: X, Condizioni: Y, Taglia: L, 15.00 €, 16.45 €' -> campi."""
     parts = [p.strip() for p in html.unescape(text).split(", ")]
     prices = []
@@ -113,42 +177,130 @@ def parse_item_title(text):
     fields, title_parts = {}, []
     for p in parts:
         key, sep, value = p.partition(": ")
-        if sep and key in FIELD_KEYS and value:
-            fields[key] = value
+        if sep and key.lower() in FIELD_KEYS and value:
+            fields[FIELD_KEYS[key.lower()]] = value
         elif not fields:
             title_parts.append(p)
+    price = parse_eur(prices[0]) if prices else None
+    total = parse_eur(prices[1]) if len(prices) > 1 else None
     return {
         "title": ", ".join(title_parts) or "(senza titolo)",
-        "price": prices[0] if prices else "?",
-        "total": prices[1] if len(prices) > 1 else None,
-        "brand": fields.get("Brand") or fields.get("Marca") or "",
-        "size": fields.get("Taglia", ""),
-        "status": fields.get("Condizioni", ""),
+        "price": price,
+        "total": total,
+        "brand": fields.get("brand", ""),
+        "size": fields.get("size", ""),
+        "status": fields.get("status", ""),
     }
 
 
-def parse_catalog_html(page, domain):
-    photos = {item_id: html.unescape(src) for src, item_id in ITEM_IMG_RE.findall(page)}
+def parse_vinted_html(page, domain):
+    photos, alts = {}, {}
+    for m in ITEM_IMG_RE.finditer(page):
+        tag, item_id = m.group(0), m.group(1)
+        src, alt = SRC_RE.search(tag), ALT_RE.search(tag)
+        if src:
+            photos.setdefault(item_id, html.unescape(src.group(1)))
+        if alt:
+            alts.setdefault(item_id, alt.group(1))
     items, seen_ids = [], set()
-    for href, item_id, title in ITEM_LINK_RE.findall(page):
+    for m in ITEM_LINK_RE.finditer(page):
+        href, item_id = m.group(1), m.group(2)
         if item_id in seen_ids:
             continue
         seen_ids.add(item_id)
-        items.append({"id": item_id, "url": domain + html.unescape(href), "photo": photos.get(item_id),
-                      **parse_item_title(title)})
+        title_attr = ITEM_TITLE_ATTR_RE.search(m.group(0))
+        text = alts.get(item_id) or (title_attr.group(1) if title_attr else "")
+        items.append({"id": item_id, "url": domain + html.unescape(href),
+                      "photo": photos.get(item_id), **parse_vinted_title(text)})
     return items
 
+
+# ---------------------------------------------------------------- affari
+
+def has_word(text, word):
+    return re.search(r"(?<![\w])" + re.escape(word) + r"(?![\w])", text) is not None
+
+
+def fake_reason(item, extra_words=()):
+    title = item["title"].lower()
+    text = title
+    for w in list(FAKE_WORDS) + [w.lower() for w in extra_words]:
+        if has_word(text, w):
+            return w
+    for w in FAKE_TITLE_WORDS:
+        if has_word(title, w):
+            return w
+    return None
+
+
+def size_ok(item, sizes):
+    if not sizes or not item["size"]:
+        return True  # nessun filtro, o taglia non indicata nell'annuncio
+    size = item["size"].lower().strip()
+    tokens = set(re.split(r"[\s/|]+", size)) | {size}
+    return any(str(s).lower().strip() in tokens for s in sizes)
+
+
+def cost_of(item):
+    return item["total"] or item["price"]
+
+
+def market_value(market, search, seen, now=None):
+    """Prezzo mediano degli annunci simili (stessa ricerca senza limite di prezzo).
+
+    Restituisce (valore, numero di annunci) oppure (None, n) se gli annunci sono troppo pochi.
+    Il risultato resta in memoria per qualche ora per non fare troppe richieste.
+    """
+    now = now or time.time()
+    cache = seen.setdefault("_valori", {})
+    key = search["url"]
+    c = cache.get(key)
+    if c and now - c["t"] < MARKET_CACHE_SECONDS:
+        return c["v"], c["n"]
+    items = market.search(strip_price_filters(search["url"]))
+    prices = [i["price"] for i in items
+              if i["price"] and not fake_reason(i, search.get("escludi", ()))
+              and size_ok(i, search.get("taglie"))]
+    value = statistics.median(prices) if len(prices) >= MARKET_MIN_SAMPLES else None
+    cache[key] = {"v": value, "n": len(prices), "t": now}
+    return value, len(prices)
+
+
+def evaluate(item, search, value, samples):
+    """Decide se un articolo di una ricerca "affari" va notificato.
+
+    Restituisce (notifica?, motivo, info per il messaggio).
+    """
+    reason = fake_reason(item, search.get("escludi", ()))
+    if reason:
+        return False, f"scartato: contiene '{reason}'", None
+    if not size_ok(item, search.get("taglie")):
+        return False, f"scartato: taglia {item['size']}", None
+    cost = cost_of(item)
+    if cost is None:
+        return False, "scartato: prezzo non leggibile", None
+    if value is None:
+        # Senza stima non possiamo calcolare il margine: avvisa comunque, così non perdi niente
+        return True, "valore non stimabile", {"value": None, "samples": samples}
+    margin = value - cost
+    min_margin = float(search.get("margine_min", 0))
+    if margin < min_margin:
+        return False, f"margine {fmt_eur(margin)} sotto il minimo {fmt_eur(min_margin)}", None
+    return True, f"margine {fmt_eur(margin)}", {
+        "value": value, "samples": samples, "margin": margin,
+        "pct": margin / cost * 100 if cost else None,
+        "suspicious": item["price"] is not None and item["price"] < value * 0.2,
+    }
+
+
+# ---------------------------------------------------------------- Telegram
 
 def html_escape(text):
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def download_photo(url):
-    """Scarica la foto di Vinted (in .webp) e la converte in JPEG.
-
-    Telegram non accetta il link .webp di Vinted in sendPhoto, quindi la foto
-    viene scaricata qui e caricata direttamente.
-    """
+    """Scarica la foto (spesso .webp) e la converte in JPEG per Telegram."""
     r = requests.get(url, timeout=20, headers={"User-Agent": USER_AGENT})
     r.raise_for_status()
     from io import BytesIO
@@ -158,12 +310,44 @@ def download_photo(url):
     return out.getvalue()
 
 
+def build_caption(search_name, f, deal=None, manual_value=False):
+    if deal is not None:
+        lines = [f"🔥 <b>AFFARE · {html_escape(search_name)}</b>"]
+    else:
+        lines = [f"🆕 <b>{html_escape(search_name)}</b>"]
+    lines.append(f"<b>{html_escape(f['title'])}</b>")
+    price_line = f"💶 {fmt_eur(f['price'])}"
+    if f["total"]:
+        price_line += f" (con protezione: {fmt_eur(f['total'])})"
+    lines.append(price_line)
+    if deal is not None:
+        if deal.get("value") is None:
+            lines.append(f"📈 Valore non stimabile (solo {deal['samples']} annunci simili)")
+        else:
+            origin = "indicato da te" if manual_value else \
+                f"prezzo mediano di {deal['samples']} annunci simili"
+            lines.append(f"📈 Vale circa {fmt_eur(deal['value'])} ({origin})")
+            pct = f" (+{deal['pct']:.0f}%)" if deal.get("pct") is not None else ""
+            lines.append(f"💰 Margine: <b>+{fmt_eur(deal['margin'])}</b>{pct}")
+            if deal.get("suspicious"):
+                lines.append("⚠️ Prezzo molto basso: controlla bene che sia originale")
+    details = " · ".join(x for x in (f["brand"], f["size"], f["status"]) if x)
+    if details:
+        lines.append(html_escape(details))
+    lines.append(f'<a href="{f["url"]}">Apri su Vinted</a>')
+    return "\n".join(lines)
+
+
 class Telegram:
-    def __init__(self, token, chat_id):
+    def __init__(self, token, chat_id, dry_run=False):
         self.api = f"https://api.telegram.org/bot{token}"
         self.chat_id = chat_id
+        self.dry_run = dry_run
 
     def send_text(self, text):
+        if self.dry_run:
+            print("----- [prova, non inviato]\n" + text, flush=True)
+            return
         r = requests.post(self.api + "/sendMessage", timeout=20, data={
             "chat_id": self.chat_id, "text": text, "parse_mode": "HTML",
             "disable_web_page_preview": "false",
@@ -177,70 +361,89 @@ class Telegram:
         if not r.ok:
             raise RuntimeError(f"Telegram HTTP {r.status_code}: {r.text[:200]}")
 
-    def send_item(self, search_name, f):
-        lines = [f"🆕 <b>{html_escape(search_name)}</b>", f"<b>{html_escape(f['title'])}</b>"]
-        price_line = f"💶 {html_escape(f['price'])}"
-        if f["total"]:
-            price_line += f" (con protezione: {html_escape(f['total'])})"
-        lines.append(price_line)
-        details = " · ".join(x for x in (f["brand"], f["size"], f["status"]) if x)
-        if details:
-            lines.append(html_escape(details))
-        lines.append(f'<a href="{f["url"]}">Apri su Vinted</a>')
-        caption = "\n".join(lines)
-        if f["photo"]:
+    def send_item(self, caption, photo_url):
+        if photo_url and not self.dry_run:
             try:
-                self.send_photo(download_photo(f["photo"]), caption)
+                self.send_photo(download_photo(photo_url), caption)
                 return
             except Exception as e:
                 log(f"Foto non inviata ({e}), mando solo il testo")
         self.send_text(caption)
 
 
-def check_all(config, client, telegram, seen):
+# ---------------------------------------------------------------- giro di controllo
+
+def is_deal_search(search):
+    return "margine_min" in search or "valore" in search
+
+
+def check_search(search, market, telegram, seen):
+    name = search.get("name") or search["url"]
+    items = market.search(search["url"])
+    known = set(seen.get(search["url"], []))
+    first_run = search["url"] not in seen
+    new_items = [i for i in items if str(i["id"]) not in known]
+    failed = set()
+    deal_mode = is_deal_search(search)
+
+    if first_run:
+        # Al primo giro registra gli articoli già presenti senza notificarli
+        log(f"'{name}': primo controllo, {len(items)} articoli memorizzati (nessuna notifica)")
+        extra = ""
+        if deal_mode:
+            extra = f" Ti avviso solo se il margine è almeno {fmt_eur(float(search.get('margine_min', 0)))}."
+        try:
+            telegram.send_text(f"✅ Ricerca <b>{html_escape(name)}</b> attiva: {len(items)} articoli "
+                               f"già presenti. Da ora ti avviso solo dei nuovi.{extra}")
+        except requests.RequestException as e:
+            log(f"Errore Telegram: {e}")
+    elif new_items:
+        value, samples, manual = None, 0, False
+        if deal_mode:
+            if search.get("valore"):
+                value, samples, manual = float(search["valore"]), 0, True
+            else:
+                try:
+                    value, samples = market_value(market, search, seen)
+                    log(f"'{name}': valore di mercato {fmt_eur(value)} su {samples} annunci")
+                except Exception as e:
+                    log(f"'{name}': valore di mercato non calcolato ({e})")
+        # Dal più vecchio al più recente, così su Telegram restano in ordine
+        for item in reversed(new_items):
+            deal = None
+            if deal_mode:
+                ok, why, deal = evaluate(item, search, value, samples)
+                if not ok:
+                    log(f"'{name}': {item['title']} ({fmt_eur(cost_of(item))}) {why}")
+                    continue
+            caption = build_caption(name, item, deal, manual)
+            try:
+                telegram.send_item(caption, item["photo"])
+                log(f"'{name}': notificato {item['title']} ({fmt_eur(item['price'])})")
+            except requests.RequestException as e:
+                log(f"Errore Telegram: {e}")
+                failed.add(item["id"])  # riprova al prossimo giro
+                continue
+            time.sleep(1)
+    else:
+        log(f"'{name}': nessun articolo nuovo")
+
+    known.update(str(i["id"]) for i in items if str(i["id"]) not in failed)
+    # Tiene solo gli ultimi 1000 id per ricerca
+    seen[search["url"]] = list(known)[-1000:]
+
+
+def check_all(config, market, telegram, seen):
     errors = 0
     for search in config["searches"]:
-        name = search.get("name") or search["url"]
         if search.get("paused"):
             continue
         try:
-            domain, items = client.search(search["url"])
+            check_search(search, market, telegram, seen)
         except Exception as e:
-            log(f"Errore su '{name}': {e}")
+            log(f"Errore su '{search.get('name') or search['url']}': {e}")
             errors += 1
             continue
-
-        known = set(seen.get(search["url"], []))
-        first_run = search["url"] not in seen
-        new_items = [i for i in items if str(i["id"]) not in known]
-        failed = set()
-
-        if first_run:
-            # Al primo giro registra gli articoli già presenti senza notificarli
-            log(f"'{name}': primo controllo, {len(items)} articoli memorizzati (nessuna notifica)")
-            try:
-                telegram.send_text(f"✅ Ricerca <b>{html_escape(name)}</b> attiva: {len(items)} articoli "
-                                   "già presenti. Da ora ti avviso solo dei nuovi.")
-            except requests.RequestException as e:
-                log(f"Errore Telegram: {e}")
-        else:
-            # Dal più vecchio al più recente, così su Telegram restano in ordine
-            for item in reversed(new_items):
-                f = item
-                try:
-                    telegram.send_item(name, f)
-                    log(f"'{name}': notificato {f['title']} ({f['price']})")
-                except requests.RequestException as e:
-                    log(f"Errore Telegram: {e}")
-                    failed.add(f["id"])  # riprova al prossimo giro
-                    continue
-                time.sleep(1)
-            if not new_items:
-                log(f"'{name}': nessun articolo nuovo")
-
-        known.update(str(i["id"]) for i in items if str(i["id"]) not in failed)
-        # Tiene solo gli ultimi 1000 id per ricerca
-        seen[search["url"]] = list(known)[-1000:]
         save_json(SEEN_FILE, seen)
         time.sleep(random.uniform(2, 5))
     return errors
@@ -250,18 +453,21 @@ def main():
     parser = argparse.ArgumentParser(description="Notifiche Telegram per i nuovi articoli su Vinted")
     parser.add_argument("--once", action="store_true", help="esegue un solo controllo ed esce")
     parser.add_argument("--test", action="store_true", help="invia un messaggio di prova su Telegram")
+    parser.add_argument("--dry-run", action="store_true", help="stampa le notifiche invece di mandarle")
+    parser.add_argument("--config", default=str(CONFIG_FILE), help="file di configurazione")
     args = parser.parse_args()
 
-    if not CONFIG_FILE.exists():
-        sys.exit(f"Manca {CONFIG_FILE.name}: copia config.example.json in config.json e compilalo.")
-    config = load_json(CONFIG_FILE, {})
+    config_path = Path(args.config)
+    if not config_path.exists():
+        sys.exit(f"Manca {config_path.name}: copia config.example.json in config.json e compilalo.")
+    config = load_json(config_path, {})
     tg = dict(config.get("telegram", {}))
     # Su GitHub Actions token e chat id arrivano dai Secrets
     tg["bot_token"] = os.environ.get("TELEGRAM_BOT_TOKEN") or tg.get("bot_token", "")
     tg["chat_id"] = os.environ.get("TELEGRAM_CHAT_ID") or tg.get("chat_id", "")
-    if not tg["bot_token"] or "INSERISCI" in tg["bot_token"] or not tg["chat_id"]:
+    if not args.dry_run and (not tg["bot_token"] or "INSERISCI" in tg["bot_token"] or not tg["chat_id"]):
         sys.exit("Inserisci bot_token e chat_id di Telegram in config.json.")
-    telegram = Telegram(tg["bot_token"], tg["chat_id"])
+    telegram = Telegram(tg["bot_token"], tg["chat_id"], dry_run=args.dry_run)
 
     if args.test:
         telegram.send_text("✅ Vinted Notifier collegato correttamente.")
@@ -272,12 +478,12 @@ def main():
         log("Nessuna ricerca in config.json: niente da controllare.")
         return
 
-    client = VintedClient()
+    market = VintedClient()
     seen = load_json(SEEN_FILE, {})
     interval = max(30, int(config.get("interval_seconds", 60)))
 
     while True:
-        errors = check_all(config, client, telegram, seen)
+        errors = check_all(config, market, telegram, seen)
         if args.once:
             # Se nessuna ricerca è andata a buon fine, esce con errore (GitHub ti avvisa)
             active = [x for x in config["searches"] if not x.get("paused")]
