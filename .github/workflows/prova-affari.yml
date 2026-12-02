@@ -14,7 +14,7 @@ jobs:
           python - <<'PY'
           import vinted_notifier as v
           c = v.VintedClient()
-          s = {"name": "Jordan 1", "url": "https://www.vinted.it/catalog?search_text=jordan%201&catalog[]=1242&price_to=80&currency=EUR", "margine_min": 40, "taglie": ["42", "43"]}
+          s = {"name": "Jordan 1", "url": "https://www.vinted.it/catalog?search_text=jordan%201%20mid&price_to=80&currency=EUR", "margine_min": 40, "taglie": ["42", "43"]}
           seen = {}
           value, n = v.market_value(c, s, seen)
           print("valore di mercato:", value, "su", n, "annunci")
