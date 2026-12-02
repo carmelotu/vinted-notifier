@@ -157,11 +157,15 @@ class VintedClient:
         raise RuntimeError(f"Accesso negato da Vinted (HTTP {r.status_code})")
 
 
+# Da fine 2026 il titolo non è più un attributo del link: si legge dall'"alt" della foto
 ITEM_LINK_RE = re.compile(
-    r'<a href="(/items/(\d+)[^"?]*)[^"]*"[^>]*data-testid="product-item-id-\d+--overlay-link"[^>]*title="([^"]*)"')
-ITEM_IMG_RE = re.compile(r'<img src="([^"]+)"[^>]*data-testid="product-item-id-(\d+)--image--img"')
+    r'<a href="(/items/(\d+)[^"?]*)[^"]*"[^>]*data-testid="product-item-id-\d+--overlay-link"[^>]*>')
+ITEM_TITLE_ATTR_RE = re.compile(r'title="([^"]*)"')
+ITEM_IMG_RE = re.compile(r'<img [^>]*data-testid="product-item-id-(\d+)--image--img"[^>]*>')
+SRC_RE = re.compile(r'src="([^"]+)"')
+ALT_RE = re.compile(r'alt="([^"]*)"')
 PRICE_RE = re.compile(r"^\d[\d.,]*\s?€$")
-FIELD_KEYS = ("Brand", "Marca", "Condizioni", "Taglia")
+FIELD_KEYS = {"brand": "brand", "marca": "brand", "condizioni": "status", "taglia": "size"}
 
 
 def parse_vinted_title(text):
@@ -173,8 +177,8 @@ def parse_vinted_title(text):
     fields, title_parts = {}, []
     for p in parts:
         key, sep, value = p.partition(": ")
-        if sep and key in FIELD_KEYS and value:
-            fields[key] = value
+        if sep and key.lower() in FIELD_KEYS and value:
+            fields[FIELD_KEYS[key.lower()]] = value
         elif not fields:
             title_parts.append(p)
     price = parse_eur(prices[0]) if prices else None
@@ -183,21 +187,31 @@ def parse_vinted_title(text):
         "title": ", ".join(title_parts) or "(senza titolo)",
         "price": price,
         "total": total,
-        "brand": fields.get("Brand") or fields.get("Marca") or "",
-        "size": fields.get("Taglia", ""),
-        "status": fields.get("Condizioni", ""),
+        "brand": fields.get("brand", ""),
+        "size": fields.get("size", ""),
+        "status": fields.get("status", ""),
     }
 
 
 def parse_vinted_html(page, domain):
-    photos = {item_id: html.unescape(src) for src, item_id in ITEM_IMG_RE.findall(page)}
+    photos, alts = {}, {}
+    for m in ITEM_IMG_RE.finditer(page):
+        tag, item_id = m.group(0), m.group(1)
+        src, alt = SRC_RE.search(tag), ALT_RE.search(tag)
+        if src:
+            photos.setdefault(item_id, html.unescape(src.group(1)))
+        if alt:
+            alts.setdefault(item_id, alt.group(1))
     items, seen_ids = [], set()
-    for href, item_id, title in ITEM_LINK_RE.findall(page):
+    for m in ITEM_LINK_RE.finditer(page):
+        href, item_id = m.group(1), m.group(2)
         if item_id in seen_ids:
             continue
         seen_ids.add(item_id)
+        title_attr = ITEM_TITLE_ATTR_RE.search(m.group(0))
+        text = alts.get(item_id) or (title_attr.group(1) if title_attr else "")
         items.append({"id": item_id, "url": domain + html.unescape(href),
-                      "photo": photos.get(item_id), **parse_vinted_title(title)})
+                      "photo": photos.get(item_id), **parse_vinted_title(text)})
     return items
 
 
@@ -222,8 +236,9 @@ def fake_reason(item, extra_words=()):
 def size_ok(item, sizes):
     if not sizes or not item["size"]:
         return True  # nessun filtro, o taglia non indicata nell'annuncio
-    size = item["size"].lower()
-    return any(has_word(size, str(s).lower()) for s in sizes)
+    size = item["size"].lower().strip()
+    tokens = set(re.split(r"[\s/|]+", size)) | {size}
+    return any(str(s).lower().strip() in tokens for s in sizes)
 
 
 def cost_of(item):
