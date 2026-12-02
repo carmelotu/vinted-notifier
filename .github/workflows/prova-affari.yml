@@ -1,0 +1,28 @@
+name: Prova cacciatore affari (temporaneo)
+on:
+  push:
+    branches: [cacciatore-affari]
+jobs:
+  prova:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install --quiet requests pillow
+      - name: Prova a secco (nessun messaggio Telegram)
+        run: |
+          python - <<'PY'
+          import vinted_notifier as v
+          c = v.VintedClient()
+          s = {"name": "Jordan 1", "url": "https://www.vinted.it/catalog?search_text=jordan%201&catalog[]=1242&price_to=80&currency=EUR", "margine_min": 40, "taglie": ["42", "43"]}
+          seen = {}
+          value, n = v.market_value(c, s, seen)
+          print("valore di mercato:", value, "su", n, "annunci")
+          items = c.search(s["url"])
+          print("annunci sotto 80 €:", len(items))
+          for it in items[:40]:
+              ok, why, deal = v.evaluate(it, s, value, n)
+              print(("SI " if ok else "no ") + f"{it['title'][:40]!r} {it['price']} tot={it['total']} taglia={it['size']!r} -> {why}")
+              if ok:
+                  print(v.build_caption(s["name"], it, deal))
+          PY
