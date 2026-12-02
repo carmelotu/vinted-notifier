@@ -1,8 +1,10 @@
 name: Vinted Notifier
 
 on:
+  # Ogni giro dura circa 50 minuti (un controllo ogni 20) e alla fine fa ripartire il successivo.
+  # Il cron è solo una riserva: quelli di GitHub partono spesso con ore di ritardo.
   schedule:
-    - cron: "*/20 * * * *"   # ogni 20 minuti (GitHub può ritardare di qualche minuto)
+    - cron: "*/30 * * * *"
   workflow_dispatch:          # permette di avviarlo a mano
 
 concurrency:
@@ -12,7 +14,10 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      actions: write   # per far ripartire il giro successivo
     steps:
       - uses: actions/checkout@v4
 
@@ -31,7 +36,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}   # facoltativo: controllo falsi con l'AI
-        run: python vinted_notifier.py --once
+        run: python vinted_notifier.py --minutes 50
 
       - name: Salva gli articoli già visti
         if: always()
@@ -39,3 +44,9 @@ jobs:
         with:
           path: seen_items.json
           key: seen-${{ github.run_id }}
+
+      - name: Fai ripartire il giro successivo
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST repos/${{ github.repository }}/actions/workflows/vinted.yml/dispatches -f ref=main

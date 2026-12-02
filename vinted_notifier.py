@@ -50,7 +50,7 @@ FAKE_WORDS = ["replica", "fake", "falso", "falsa", "falsi", "false", "imitazione
               "aaa", "lookalike", "copia", "réplique", "replique", "replik", "fälschung",
               "imitación", "falsificación", "not original", "unoriginal"]
 # Altre parole sospette nel titolo ("tipo Jordan", "stile Nike")
-FAKE_TITLE_WORDS = ["tipo", "stile", "simil", "similar"]
+FAKE_TITLE_WORDS = ["tipo", "stile", "simil", "similar", "estilo", "style", "type", "façon", "look"]
 
 
 def log(msg):
@@ -226,14 +226,19 @@ def has_word(text, word):
     return re.search(r"(?<![\w])" + re.escape(word) + r"(?![\w])", text) is not None
 
 
-def fake_reason(item, extra_words=()):
+def fake_reason(item, extra_words=(), brands=None):
     title = item["title"].lower()
-    text = title
     for w in list(FAKE_WORDS) + [w.lower() for w in extra_words]:
-        if has_word(text, w):
+        if has_word(title, w):
             return w
     for w in FAKE_TITLE_WORDS:
-        if has_word(title, w):
+        if brands:
+            # "tipo Jordan", "estilo Barbour", "style C.P. Company": sospetto solo se seguito dal brand
+            for b in brands:
+                rx = re.escape(w) + r"\s+(?:di\s+|de\s+)?" + r"[\s.']*".join(map(re.escape, norm(b)))
+                if re.search(r"(?<![\w])" + rx, title):
+                    return f"{w} {b}"
+        elif has_word(title, w):
             return w
     return None
 
@@ -258,10 +263,10 @@ TYPE_RULES = [
     ("piumino", r"piumin|doudoune|daunen|down jacket|puffer|plumas|nuptse"),
     ("gilet", r"gilet|smanicat|vest\b|weste|chaleco|bodywarmer"),
     ("pile", r"\bpile\b|fleece|polaire|forro polar"),
-    ("felpa", r"felpa\b|felpe\b|hoodie|sweat|pullover con cappuccio|sudadera|kapuzen|crewneck"),
+    ("felpa", r"felpa\b|felpe\b|capuche|kapuze|hoodie|sweat|pullover con cappuccio|sudadera|kapuzen|crewneck"),
     ("maglione", r"maglion|maglia di lana|cardigan|pull\b|knit|strick|jersey de punto|jumper|sweater"),
     ("polo", r"\bpolo\b"),
-    ("t-shirt", r"t-?shirt|tee\b|maglietta|camiseta|tshirt"),
+    ("t-shirt", r"t[\s-]?shirt|tee\b|teeshirt|maglietta|camiseta"),
     ("camicia", r"camici|chemise|hemd|camisa|shirt\b|overshirt"),
     ("giacca", r"giacc|giubb|jacket|jacke|veste|chaqueta|parka|cappott|manteau|coat|blouson|bomber|anorak|windbreaker|softshell|gore-?tex|beta|atom"),
     ("jeans", r"jeans|denim"),
@@ -333,7 +338,7 @@ def market_pool(market, search, seen, now=None):
     for page in range(1, MARKET_PAGES + 1):
         items = market.search(url, page)
         for i in items:
-            if (i["price"] and not fake_reason(i, search.get("escludi", ()))
+            if (i["price"] and not fake_reason(i, search.get("escludi", ()), search.get("brand"))
                     and size_ok(i, search.get("taglie")) and brand_ok(i, search.get("brand"))):
                 t = type_of(i)
                 if t:
@@ -350,7 +355,7 @@ def evaluate(item, search, pool=None, manual_value=None):
 
     Restituisce (notifica?, motivo, info per il messaggio).
     """
-    reason = fake_reason(item, search.get("escludi", ()))
+    reason = fake_reason(item, search.get("escludi", ()), search.get("brand"))
     if reason:
         return False, f"scartato: contiene '{reason}'", None
     if not size_ok(item, search.get("taglie")):
@@ -578,6 +583,8 @@ def main():
     parser = argparse.ArgumentParser(description="Notifiche Telegram per i nuovi articoli su Vinted")
     parser.add_argument("--once", action="store_true", help="esegue un solo controllo ed esce")
     parser.add_argument("--test", action="store_true", help="invia un messaggio di prova su Telegram")
+    parser.add_argument("--minutes", type=int, default=0,
+                        help="controlla ogni 'interval_seconds' per questi minuti, poi esce (per GitHub Actions)")
     parser.add_argument("--dry-run", action="store_true", help="stampa le notifiche invece di mandarle")
     parser.add_argument("--config", default=str(CONFIG_FILE), help="file di configurazione")
     args = parser.parse_args()
@@ -606,9 +613,16 @@ def main():
     market = VintedClient()
     seen = load_json(SEEN_FILE, {})
     interval = max(30, int(config.get("interval_seconds", 60)))
+    deadline = time.time() + args.minutes * 60
 
     while True:
         errors = check_all(config, market, telegram, seen)
+        if args.minutes:
+            if time.time() + interval > deadline:
+                break
+            log(f"Prossimo controllo tra {interval // 60} minuti")
+            time.sleep(interval)
+            continue
         if args.once:
             # Se nessuna ricerca è andata a buon fine, esce con errore (GitHub ti avvisa)
             active = [x for x in config["searches"] if not x.get("paused")]

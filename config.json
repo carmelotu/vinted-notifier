@@ -232,5 +232,6 @@
         "dunk"
       ]
     }
-  ]
+  ],
+  "interval_seconds": 1200
 }
