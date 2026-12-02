@@ -212,6 +212,25 @@
       "brand": [
         "new balance"
       ]
+    },
+    {
+      "name": "Affari Nike",
+      "url": "https://www.vinted.it/catalog?search_text=nike&price_to=50&currency=EUR",
+      "margine_min": 50,
+      "taglie": [
+        "M",
+        "L",
+        "XL",
+        "42",
+        "43"
+      ],
+      "brand": [
+        "nike"
+      ],
+      "escludi": [
+        "jordan",
+        "dunk"
+      ]
     }
   ]
 }
