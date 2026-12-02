@@ -28,6 +28,8 @@ from urllib.parse import urlparse, parse_qsl, urlencode
 
 import requests
 
+import controllo_falsi
+
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = BASE_DIR / "config.json"
 SEEN_FILE = BASE_DIR / "seen_items.json"
@@ -45,7 +47,7 @@ MARKET_MIN_SAMPLES = 5
 # Parole che fanno scartare l'annuncio se compaiono nel titolo
 FAKE_WORDS = ["replica", "fake", "falso", "falsa", "falsi", "false", "imitazione", "non originale",
               "non originali", "inspired", "ispirata", "ispirato", "ispirate", "ispirati", "1:1",
-              "aaa", "lookalike", "copia", "faux", "réplique", "replique", "replik", "fälschung",
+              "aaa", "lookalike", "copia", "réplique", "replique", "replik", "fälschung",
               "imitación", "falsificación", "not original", "unoriginal"]
 # Altre parole sospette nel titolo ("tipo Jordan", "stile Nike")
 FAKE_TITLE_WORDS = ["tipo", "stile", "simil", "similar"]
@@ -416,8 +418,13 @@ def build_caption(search_name, f, deal=None, manual_value=False):
             lines.append(f"📈 Vale circa {fmt_eur(deal['value'])} ({origin})")
             pct = f" (+{deal['pct']:.0f}%)" if deal.get("pct") is not None else ""
             lines.append(f"💰 Margine: <b>+{fmt_eur(deal['margin'])}</b>{pct}")
-            if deal.get("suspicious"):
+            if deal.get("suspicious") and not deal.get("risk"):
                 lines.append("⚠️ Prezzo molto basso: controlla bene che sia originale")
+        if deal.get("risk"):
+            icon = {"basso": "🟢", "medio": "🟡", "alto": "🔴"}[deal["risk"]]
+            lines.append(f"{icon} Rischio falso: {deal['risk']} ({html_escape('; '.join(deal['risk_reasons']))})")
+        if deal.get("ai"):
+            lines.append(f"🤖 AI: {html_escape(deal['ai']['verdetto'])}, {html_escape(deal['ai']['motivo'])}")
     details = " · ".join(x for x in (f["brand"], f["size"], f["status"]) if x)
     if details:
         lines.append(html_escape(details))
@@ -464,7 +471,32 @@ def is_deal_search(search):
     return "margine_min" in search or "valore" in search
 
 
-def check_search(search, market, telegram, seen):
+def authenticity(market, item, deal, state):
+    """Controllo falsi sull'articolo: aggiunge rischio (e parere AI) a deal.
+
+    Restituisce un motivo per scartarlo, oppure None.
+    """
+    domain = "{0.scheme}://{0.netloc}".format(urlparse(item["url"]))
+    session = market._session(domain)
+    desc, photos, page = controllo_falsi.fetch_details(session, item["url"])
+    level, reasons = controllo_falsi.free_risk(item, desc, photos, page, deal.get("value"))
+    deal["risk"], deal["risk_reasons"] = level, reasons
+    if level == "alto":
+        return f"scartato: rischio falso alto ({'; '.join(reasons)})"
+    if controllo_falsi.enabled():
+        try:
+            if "ai" not in state:
+                state["ai"] = controllo_falsi.Checker()
+            deal["ai"] = state["ai"].check(session, item, desc, photos, deal.get("value"))
+        except Exception as e:
+            log(f"Controllo AI non riuscito ({e})")
+        if deal.get("ai") and deal["ai"]["verdetto"] == "probabile falso":
+            return f"scartato dall'AI: {deal['ai']['motivo']}"
+    return None
+
+
+def check_search(search, market, telegram, seen, state=None):
+    state = {} if state is None else state
     name = search.get("name") or search["url"]
     items = market.search(search["url"])
     known = set(seen.get(search["url"], []))
@@ -501,6 +533,14 @@ def check_search(search, market, telegram, seen):
                 if not ok:
                     log(f"'{name}': {item['title']} ({fmt_eur(cost_of(item))}) {why}")
                     continue
+                try:
+                    why = authenticity(market, item, deal, state)
+                except Exception as e:
+                    log(f"'{name}': controllo falsi non riuscito ({e})")
+                    why = None
+                if why:
+                    log(f"'{name}': {item['title']} ({fmt_eur(cost_of(item))}) {why}")
+                    continue
             caption = build_caption(name, item, deal, manual)
             try:
                 telegram.send_item(caption, item["photo"])
@@ -519,12 +559,12 @@ def check_search(search, market, telegram, seen):
 
 
 def check_all(config, market, telegram, seen):
-    errors = 0
+    errors, state = 0, {}
     for search in config["searches"]:
         if search.get("paused"):
             continue
         try:
-            check_search(search, market, telegram, seen)
+            check_search(search, market, telegram, seen, state)
         except Exception as e:
             log(f"Errore su '{search.get('name') or search['url']}': {e}")
             errors += 1
