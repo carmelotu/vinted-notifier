@@ -247,7 +247,7 @@ def fake_reason(item, extra_words=(), brands=None, allowed=()):
 def size_ok(item, sizes):
     if not sizes:
         return True
-    if not item["size"]:
+    if not item["size"] or item["size"].lower().strip() in ("taglia unica", "unica", "one size", "tu", "altro"):
         # niente taglia: di solito accessori, scatole, borse (accettati solo con "senza taglia")
         return "senza taglia" in [str(s).lower() for s in sizes]
     size = item["size"].lower().strip()
@@ -264,6 +264,8 @@ def cost_of(item):
 TYPE_RULES = [
     ("borsa", r"\bbors[ae]\b|\bbag\b|handbag|\bsac\b|bolso|pochette|clutch|\btote\b|shopper|zaino|backpack|"
               r"rucksack|marsupio|handtasche|umhängetasche|crossbody|tracolla|baguette"),
+    ("cintura", r"cintur|\bbelt\b|ceinture|gürtel|cinturón"),
+    ("occhiali", r"occhial|sunglasses|lunettes|sonnenbrille|gafas"),
     ("portafoglio", r"portafogli|wallet|portefeuille|geldbörse|cartera|portacarte|card holder|cardholder"),
     ("piumino", r"piumin|doudoune|daunen|down jacket|puffer|plumas|nuptse"),
     ("gilet", r"gilet|smanicat|vest\b|weste|chaleco|bodywarmer"),
@@ -312,11 +314,11 @@ TYPE_RULES = [
 TYPE_RULES = [(k, re.compile(r, re.I)) for k, r in TYPE_RULES]
 
 
-def type_of(item):
+def type_of(item, default=None):
     for key, rx in TYPE_RULES:
         if rx.search(item["title"]):
             return key
-    return None
+    return default
 
 
 def norm(text):
@@ -352,7 +354,7 @@ def market_pool(market, search, seen, now=None):
         for i in items:
             if (i["price"] and not fake_reason(i, search.get("escludi", ()), search.get("brand"), search.get("consenti", ()))
                     and size_ok(i, search.get("taglie")) and brand_ok(i, search.get("brand"))):
-                t = type_of(i)
+                t = type_of(i, search.get("tipo_default"))
                 if t:
                     pool.setdefault(t, []).append(i["price"])
         if len(items) < 90:
@@ -377,7 +379,7 @@ def evaluate(item, search, pool=None, manual_value=None):
     cost = cost_of(item)
     if cost is None:
         return False, "scartato: prezzo non leggibile", None
-    kind = type_of(item)
+    kind = type_of(item, search.get("tipo_default"))
     if manual_value:
         value, samples = float(manual_value), 0
     else:

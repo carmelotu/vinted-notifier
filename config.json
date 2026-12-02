@@ -261,7 +261,8 @@
         "L",
         "XL",
         "42",
-        "43"
+        "43",
+        "senza taglia"
       ],
       "brand": [
         "gucci"
@@ -273,7 +274,8 @@
       "margine_min": 50,
       "brand": [
         "medea"
-      ]
+      ],
+      "tipo_default": "borsa"
     }
   ],
   "interval_seconds": 1200
