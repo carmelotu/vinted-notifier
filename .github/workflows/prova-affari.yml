@@ -1,0 +1,27 @@
+name: Prova falsi (temporaneo)
+on:
+  push:
+    branches: [prova-falsi]
+jobs:
+  prova:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install --quiet requests pillow anthropic
+      - name: Prova a secco
+        run: |
+          python - <<'PY'
+          import json, time, vinted_notifier as v, controllo_falsi as cf
+          c = v.VintedClient(); seen = {}; n = 0
+          for s in json.load(open("config.json"))["searches"]:
+              if s.get("paused"): continue
+              pool = v.market_pool(c, s, seen)
+              for i in c.search(s["url"]):
+                  ok, why, deal = v.evaluate(i, s, pool)
+                  if not ok: continue
+                  why = v.authenticity(c, i, deal, {})
+                  print(f"{s['name']} | {i['title'][:45]} | {i['price']} | {deal['risk']} {deal['risk_reasons']} | {why or 'NOTIFICA'}")
+                  n += 1; time.sleep(1)
+              if n > 25: break
+          PY
