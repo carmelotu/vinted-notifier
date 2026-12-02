@@ -280,8 +280,8 @@ def evaluate(item, search, value, samples):
     if cost is None:
         return False, "scartato: prezzo non leggibile", None
     if value is None:
-        # Senza stima non possiamo calcolare il margine: avvisa comunque, così non perdi niente
-        return True, "valore non stimabile", {"value": None, "samples": samples}
+        # Senza stima il margine non si può calcolare: niente notifica (si riprova al prossimo valore)
+        return False, f"valore non stimabile (solo {samples} annunci simili)", None
     margin = value - cost
     min_margin = float(search.get("margine_min", 0))
     if margin < min_margin:

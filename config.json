@@ -59,14 +59,121 @@
       "paused": true
     },
     {
-      "name": "Jordan 1 affari",
-      "url": "https://www.vinted.it/catalog?search_text=jordan%201%20mid&price_to=80&currency=EUR",
-      "margine_min": 40,
+      "name": "Affari Stone Island",
+      "url": "https://www.vinted.it/catalog?search_text=stone%20island&price_to=50&currency=EUR",
+      "margine_min": 50,
+      "taglie": [
+        "M",
+        "L",
+        "XL"
+      ]
+    },
+    {
+      "name": "Affari C.P. Company",
+      "url": "https://www.vinted.it/catalog?search_text=cp%20company&price_to=50&currency=EUR",
+      "margine_min": 50,
+      "taglie": [
+        "M",
+        "L",
+        "XL"
+      ]
+    },
+    {
+      "name": "Affari Moncler",
+      "url": "https://www.vinted.it/catalog?search_text=moncler&price_to=50&currency=EUR",
+      "margine_min": 50,
+      "taglie": [
+        "M",
+        "L",
+        "XL"
+      ]
+    },
+    {
+      "name": "Affari The North Face",
+      "url": "https://www.vinted.it/catalog?search_text=the%20north%20face&price_to=50&currency=EUR",
+      "margine_min": 50,
+      "taglie": [
+        "M",
+        "L",
+        "XL"
+      ]
+    },
+    {
+      "name": "Affari Arc'teryx",
+      "url": "https://www.vinted.it/catalog?search_text=arcteryx&price_to=50&currency=EUR",
+      "margine_min": 50,
+      "taglie": [
+        "M",
+        "L",
+        "XL"
+      ]
+    },
+    {
+      "name": "Affari Patagonia",
+      "url": "https://www.vinted.it/catalog?search_text=patagonia&price_to=50&currency=EUR",
+      "margine_min": 50,
+      "taglie": [
+        "M",
+        "L",
+        "XL"
+      ]
+    },
+    {
+      "name": "Affari Barbour",
+      "url": "https://www.vinted.it/catalog?search_text=barbour&price_to=50&currency=EUR",
+      "margine_min": 50,
+      "taglie": [
+        "M",
+        "L",
+        "XL"
+      ]
+    },
+    {
+      "name": "Affari Carhartt",
+      "url": "https://www.vinted.it/catalog?search_text=carhartt&price_to=50&currency=EUR",
+      "margine_min": 50,
+      "taglie": [
+        "M",
+        "L",
+        "XL"
+      ]
+    },
+    {
+      "name": "Affari Ralph Lauren",
+      "url": "https://www.vinted.it/catalog?search_text=ralph%20lauren&price_to=50&currency=EUR",
+      "margine_min": 50,
+      "taglie": [
+        "M",
+        "L",
+        "XL"
+      ]
+    },
+    {
+      "name": "Affari Jordan",
+      "url": "https://www.vinted.it/catalog?search_text=air%20jordan&price_to=50&currency=EUR",
+      "margine_min": 50,
       "taglie": [
         "42",
         "43"
-      ],
-      "paused": true
+      ]
+    },
+    {
+      "name": "Affari Nike Dunk",
+      "url": "https://www.vinted.it/catalog?search_text=nike%20dunk&price_to=50&currency=EUR",
+      "margine_min": 50,
+      "taglie": [
+        "42",
+        "43"
+      ]
+    },
+    {
+      "name": "Affari New Balance",
+      "url": "https://www.vinted.it/catalog?search_text=new%20balance&price_to=50&currency=EUR",
+      "margine_min": 50,
+      "taglie": [
+        "42",
+        "43"
+      ]
     }
   ]
 }
