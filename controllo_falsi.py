@@ -71,11 +71,12 @@ def _has_word(text, word):
     return re.search(r"(?<![\w])" + re.escape(word) + r"(?![\w])", text) is not None
 
 
-def free_risk(item, desc, photos, page, value=None):
+def free_risk(item, desc, photos, page, value=None, allowed=()):
     """Rischio falso senza AI: ("basso"|"medio"|"alto", [motivi])."""
     text = desc.lower()
+    allowed = {w.lower() for w in allowed}
     for w in DESC_FAKE_WORDS:
-        if _has_word(text, w):
+        if w not in allowed and _has_word(text, w):
             return "alto", [f"nella descrizione c'è '{w}'"]
     score, reasons = 0, []
     price = item.get("price")

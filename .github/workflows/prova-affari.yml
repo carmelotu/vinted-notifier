@@ -1,0 +1,28 @@
+name: Prova brand (temporaneo)
+on:
+  push:
+    branches: [prova-brand]
+jobs:
+  prova:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install --quiet requests pillow
+      - name: Prova a secco
+        run: |
+          python - <<'PY'
+          import json, collections, vinted_notifier as v
+          c = v.VintedClient(); seen = {}
+          for s in json.load(open("config.json"))["searches"]:
+              if s["name"] not in ("Affari Margiela", "Affari Gucci", "Affari Medea"): continue
+              pool = v.market_pool(c, s, seen)
+              items = c.search(s["url"])
+              print("==", s["name"], "annunci", len(items), "brand:", collections.Counter(i["brand"] for i in items).most_common(4))
+              print("   mediane", {k: (len(p), v.statistics.median(p)) for k, p in pool.items() if len(p) >= 5})
+              for i in items:
+                  ok, why, deal = v.evaluate(i, s, pool)
+                  if ok:
+                      print("   SI", i["title"][:50], i["price"], i["size"], v.type_of(i), why)
+              print("   motivi no:", collections.Counter((v.evaluate(i, s, pool)[1] or "")[:25] for i in items).most_common(6))
+          PY

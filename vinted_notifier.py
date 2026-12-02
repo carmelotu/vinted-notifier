@@ -226,10 +226,11 @@ def has_word(text, word):
     return re.search(r"(?<![\w])" + re.escape(word) + r"(?![\w])", text) is not None
 
 
-def fake_reason(item, extra_words=(), brands=None):
+def fake_reason(item, extra_words=(), brands=None, allowed=()):
     title = item["title"].lower()
+    allowed = {w.lower() for w in allowed}
     for w in list(FAKE_WORDS) + [w.lower() for w in extra_words]:
-        if has_word(title, w):
+        if w not in allowed and has_word(title, w):
             return w
     for w in FAKE_TITLE_WORDS:
         if brands:
@@ -247,7 +248,8 @@ def size_ok(item, sizes):
     if not sizes:
         return True
     if not item["size"]:
-        return False  # niente taglia: di solito accessori, scatole, borse
+        # niente taglia: di solito accessori, scatole, borse (accettati solo con "senza taglia")
+        return "senza taglia" in [str(s).lower() for s in sizes]
     size = item["size"].lower().strip()
     tokens = set(re.split(r"[\s/|]+", size)) | {size}
     return any(str(s).lower().strip() in tokens for s in sizes)
@@ -260,6 +262,9 @@ def cost_of(item):
 # Tipi di articolo: ogni annuncio si confronta solo con annunci dello stesso tipo.
 # Ordine importante: i più specifici prima. Titoli in italiano, francese, tedesco, spagnolo, inglese.
 TYPE_RULES = [
+    ("borsa", r"\bbors[ae]\b|\bbag\b|handbag|\bsac\b|bolso|pochette|clutch|\btote\b|shopper|zaino|backpack|"
+              r"rucksack|marsupio|handtasche|umhängetasche|crossbody|tracolla|baguette"),
+    ("portafoglio", r"portafogli|wallet|portefeuille|geldbörse|cartera|portacarte|card holder|cardholder"),
     ("piumino", r"piumin|doudoune|daunen|down jacket|puffer|plumas|nuptse"),
     ("gilet", r"gilet|smanicat|vest\b|weste|chaleco|bodywarmer"),
     ("pile", r"\bpile\b|fleece|polaire|forro polar"),
@@ -296,6 +301,13 @@ TYPE_RULES = [
     ("nb 9060", r"9060"),
     ("nb 990", r"\b99[0-3]"),
     ("nb 530", r"\b530\b"),
+    ("tabi", r"\btabi\b"),
+    ("margiela replica", r"\breplica\b|gat\b|german army"),
+    ("gucci ace", r"\bace\b"),
+    ("rhyton", r"rhyton|screener"),
+    ("mocassini", r"mocassin|loafer|horsebit|princetown|slipper|mules|ballerin"),
+    ("stivali", r"stival|\bboots?\b|bottes|stiefel|botas|anfibi"),
+    ("sneakers", r"sneaker|scarpe|baskets|zapatillas|turnschuhe|shoes|trainers|chaussures"),
 ]
 TYPE_RULES = [(k, re.compile(r, re.I)) for k, r in TYPE_RULES]
 
@@ -338,7 +350,7 @@ def market_pool(market, search, seen, now=None):
     for page in range(1, MARKET_PAGES + 1):
         items = market.search(url, page)
         for i in items:
-            if (i["price"] and not fake_reason(i, search.get("escludi", ()), search.get("brand"))
+            if (i["price"] and not fake_reason(i, search.get("escludi", ()), search.get("brand"), search.get("consenti", ()))
                     and size_ok(i, search.get("taglie")) and brand_ok(i, search.get("brand"))):
                 t = type_of(i)
                 if t:
@@ -355,7 +367,7 @@ def evaluate(item, search, pool=None, manual_value=None):
 
     Restituisce (notifica?, motivo, info per il messaggio).
     """
-    reason = fake_reason(item, search.get("escludi", ()), search.get("brand"))
+    reason = fake_reason(item, search.get("escludi", ()), search.get("brand"), search.get("consenti", ()))
     if reason:
         return False, f"scartato: contiene '{reason}'", None
     if not size_ok(item, search.get("taglie")):
@@ -476,7 +488,7 @@ def is_deal_search(search):
     return "margine_min" in search or "valore" in search
 
 
-def authenticity(market, item, deal, state):
+def authenticity(market, item, deal, state, allowed=()):
     """Controllo falsi sull'articolo: aggiunge rischio (e parere AI) a deal.
 
     Restituisce un motivo per scartarlo, oppure None.
@@ -484,7 +496,7 @@ def authenticity(market, item, deal, state):
     domain = "{0.scheme}://{0.netloc}".format(urlparse(item["url"]))
     session = market._session(domain)
     desc, photos, page = controllo_falsi.fetch_details(session, item["url"])
-    level, reasons = controllo_falsi.free_risk(item, desc, photos, page, deal.get("value"))
+    level, reasons = controllo_falsi.free_risk(item, desc, photos, page, deal.get("value"), allowed)
     deal["risk"], deal["risk_reasons"] = level, reasons
     if level == "alto":
         return f"scartato: rischio falso alto ({'; '.join(reasons)})"
@@ -539,7 +551,7 @@ def check_search(search, market, telegram, seen, state=None):
                     log(f"'{name}': {item['title']} ({fmt_eur(cost_of(item))}) {why}")
                     continue
                 try:
-                    why = authenticity(market, item, deal, state)
+                    why = authenticity(market, item, deal, state, search.get("consenti", ()))
                 except Exception as e:
                     log(f"'{name}': controllo falsi non riuscito ({e})")
                     why = None
